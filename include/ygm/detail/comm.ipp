@@ -201,9 +201,16 @@ inline comm::~comm() {
   YGM_ASSERT_RELEASE(m_send_remote_buffer_bytes == 0);
   YGM_ASSERT_RELEASE(m_pending_isend_bytes == 0);
 
+  // A cancelled request still has to be completed (MPI standard, MPI_Cancel):
+  // until then the MPI library may access its receive buffer, which is
+  // unmapped when m_recv_queue is destroyed, and MPI_Comm_free cannot release
+  // m_comm_async while the request is pending.
   for (size_t i = 0; i < m_recv_queue.size(); ++i) {
     YGM_ASSERT_RELEASE(MPI_Cancel(&(m_recv_queue[i].request)) == MPI_SUCCESS);
+    YGM_ASSERT_RELEASE(MPI_Wait(&(m_recv_queue[i].request),
+                                MPI_STATUS_IGNORE) == MPI_SUCCESS);
   }
+  m_recv_queue.clear();
   YGM_ASSERT_RELEASE(MPI_Barrier(m_comm_async) == MPI_SUCCESS);
   YGM_ASSERT_RELEASE(MPI_Comm_free(&m_comm_async) == MPI_SUCCESS);
   YGM_ASSERT_RELEASE(MPI_Comm_free(&m_comm_barrier) == MPI_SUCCESS);
