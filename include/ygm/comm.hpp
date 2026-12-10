@@ -111,6 +111,15 @@ class comm {
   void barrier();
 
   /**
+   * @brief Collective: returns the communicator to its state right after
+   * construction, keeping its MPI communicators.
+   * @details Completes all messages (barrier()), then frees every send and
+   * receive buffer and posts fresh receives, so memory the buffers have
+   * touched does not carry over to the next use.
+   */
+  void reset();
+
+  /**
    * @brief Full communicator barrier that can be called on const comm objects
    */
   void barrier() const { const_cast<comm *>(this)->barrier(); }

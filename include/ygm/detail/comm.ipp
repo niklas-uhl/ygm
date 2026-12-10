@@ -207,8 +207,8 @@ inline comm::~comm() {
   // m_comm_async while the request is pending.
   for (size_t i = 0; i < m_recv_queue.size(); ++i) {
     YGM_ASSERT_RELEASE(MPI_Cancel(&(m_recv_queue[i].request)) == MPI_SUCCESS);
-    YGM_ASSERT_RELEASE(MPI_Wait(&(m_recv_queue[i].request),
-                                MPI_STATUS_IGNORE) == MPI_SUCCESS);
+    YGM_ASSERT_RELEASE(
+        MPI_Wait(&(m_recv_queue[i].request), MPI_STATUS_IGNORE) == MPI_SUCCESS);
   }
   m_recv_queue.clear();
   YGM_ASSERT_RELEASE(MPI_Barrier(m_comm_async) == MPI_SUCCESS);
@@ -217,6 +217,55 @@ inline comm::~comm() {
   YGM_ASSERT_RELEASE(MPI_Comm_free(&m_comm_other) == MPI_SUCCESS);
 
   pimpl_if.reset();
+}
+
+/**
+ * @brief Collective: frees all send and receive buffers and posts fresh
+ * receives, keeping the MPI communicators
+ */
+inline void comm::reset() {
+  barrier();
+
+  m_logger.log(log_level::info, "Resetting ygm::comm");
+
+  YGM_ASSERT_RELEASE(MPI_Barrier(m_comm_async) == MPI_SUCCESS);
+
+  YGM_ASSERT_RELEASE(m_send_queue.empty());
+  YGM_ASSERT_RELEASE(m_send_local_dest_queue.empty());
+  YGM_ASSERT_RELEASE(m_send_local_buffer_bytes == 0);
+  YGM_ASSERT_RELEASE(m_send_remote_dest_queue.empty());
+  YGM_ASSERT_RELEASE(m_send_remote_buffer_bytes == 0);
+  YGM_ASSERT_RELEASE(m_pending_isend_bytes == 0);
+  YGM_ASSERT_RELEASE(m_pre_barrier_callbacks.empty());
+
+  // Cancel and complete the posted receives before their buffers are freed
+  // (see ~comm). After the barriers no message is in flight, so each of them
+  // must have been cancelled rather than matched.
+  for (auto &recv_req : m_recv_queue) {
+    YGM_ASSERT_RELEASE(MPI_Cancel(&(recv_req.request)) == MPI_SUCCESS);
+    MPI_Status status;
+    YGM_ASSERT_RELEASE(MPI_Wait(&(recv_req.request), &status) == MPI_SUCCESS);
+    int cancelled = 0;
+    YGM_ASSERT_RELEASE(MPI_Test_cancelled(&status, &cancelled) == MPI_SUCCESS);
+    YGM_ASSERT_RELEASE(cancelled);
+  }
+  m_recv_queue.clear();
+
+  // All sends have completed: free the per-destination buffers and the free
+  // list, as a new comm would start without them.
+  m_vec_send_buffers.clear();
+  m_vec_send_buffers.resize(m_layout.size());
+  m_free_send_buffers.clear();
+
+  // No rank may send for the next use before every rank has cancelled its
+  // receives, or a new message could match a receive whose buffer is dropped.
+  YGM_ASSERT_RELEASE(MPI_Barrier(m_comm_async) == MPI_SUCCESS);
+
+  for (size_t i = 0; i < config.num_irecvs; ++i) {
+    std::shared_ptr<ygm::detail::byte_vector> recv_buffer{
+        new ygm::detail::byte_vector(config.irecv_size)};
+    post_new_irecv(recv_buffer);
+  }
 }
 
 /**
